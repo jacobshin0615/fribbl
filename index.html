@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>fribbl</title>
+<link href="https://fonts.googleapis.com/css2?family=Patrick+Hand&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:12px;background:#fff;color:#111;font:19px 'Patrick Hand',cursive}
+main{max-width:1000px;margin:auto}
+h1{font-size:56px;margin:0;transform:rotate(-2deg)}
+button,input,select,.box{font:inherit;background:#fff;color:#111;border:3px solid #111;border-radius:14px 4px 16px 5px/5px 15px 4px 14px;padding:7px 11px}
+button{cursor:pointer;box-shadow:3px 3px 0 #111}
+button.on{background:#111;color:#fff}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:flex-start;margin:10px 0}
+canvas{width:100%;aspect-ratio:8/5;border:3px solid #111;border-radius:8px;touch-action:none;background:#fff}
+.stage{flex:3 1 420px;min-width:0}.side{flex:1 1 220px}
+.chat{height:220px;overflow:auto;overflow-wrap:anywhere}.good{font-size:23px;text-decoration:underline}
+.kit{width:46px;height:44px;fill:#111}
+.word{font-size:30px;letter-spacing:3px;white-space:pre-wrap}
+</style></head><body><main id="app"></main>
+<script src="/socket.io/socket.io.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.js"></script>
+<script>
+const html=htm.bind(React.createElement),{useState,useEffect,useRef}=React,socket=io();
+
+function Kit({kit,number}){
+  const shape='M14 4 2 12l5 10 6-3v23h22V19l6 3 5-10-12-8c-4 6-16 6-20 0z';
+  return html`<svg class="kit" viewBox="0 0 48 44" aria-label=${kit+' shirt '+number}>
+    <path d=${shape} fill=${kit==='black'?'#111':'#fff'} stroke="#111" strokeWidth="3"/>
+    ${kit==='stripes'&&html`<path d="M18 10v31M30 10v31" stroke="#111" strokeWidth="4"/>`}
+    ${kit==='hoops'&&html`<path d="M14 17h20M14 35h20" stroke="#111" strokeWidth="5"/>`}
+    <text x="24" y="31" textAnchor="middle" fontSize="15" stroke=${kit==='black'?'#111':'#fff'} strokeWidth="4" paintOrder="stroke">${number}</text></svg>`;
+}
+
+function App(){
+  const [g,setG]=useState(null),[chat,setChat]=useState([]),[text,setText]=useState(''),[error,setError]=useState('');
+  const [f,setF]=useState({name:'',number:10,kit:'plain',code:new URLSearchParams(location.search).get('room')||''});
+  const [pen,setPen]=useState(4);
+  const canvas=useRef(),from=useRef(null),strokes=useRef([]),log=useRef();
+
+  function paint([a,b,c,d,w]){
+    const x=canvas.current&&canvas.current.getContext('2d');if(!x) return;
+    x.lineWidth=w;x.lineCap='round';x.strokeStyle=w>20?'#fff':'#111';
+    x.beginPath();x.moveTo(a,b);x.lineTo(c,d);x.stroke();
+  }
+  useEffect(()=>{
+    socket.on('state',setG);
+    socket.on('tick',time=>setG(o=>o&&{...o,time}));
+    socket.on('chat',m=>setChat(c=>[...c.slice(-80),m]));
+    socket.on('line',l=>{strokes.current.push(l);paint(l);});
+    socket.on('history',h=>strokes.current=h);
+    socket.on('clear',()=>{strokes.current=[];const c=canvas.current;c&&c.getContext('2d').clearRect(0,0,800,500);});
+    socket.on('disconnect',()=>{setG(null);setChat([]);setError('Connection lost. Join the room again.');});
+  },[]);
+  const inGame=!!g;
+  useEffect(()=>{strokes.current.forEach(paint);},[inGame]);
+  useEffect(()=>{log.current&&(log.current.scrollTop=1e6);},[chat]);
+
+  const set=k=>e=>setF({...f,[k]:e.target.value});
+  const join=code=>socket.emit('join',{...f,code},setError);
+
+  if(!g) return html`<div><h1>fribbl</h1><p>Draw it. Guess it. Football only.</p>
+    <div class="row"><input placeholder="Your name" maxLength="16" value=${f.name} onChange=${set('name')}/>
+    <input type="number" min="1" max="99" aria-label="Shirt number" value=${f.number} onChange=${set('number')}/>
+    <select aria-label="Kit" value=${f.kit} onChange=${set('kit')}>${['plain','stripes','hoops','black'].map(k=>html`<option key=${k}>${k}</option>`)}</select>
+    <${Kit} kit=${f.kit} number=${f.number}/></div>
+    <div class="row"><button onClick=${()=>join('')}>Create room</button>
+    <input placeholder="Room code" maxLength="6" value=${f.code} onChange=${set('code')}/>
+    <button onClick=${()=>f.code?join(f.code):setError('Enter a room code.')}>Join room</button></div><p>${error}</p></div>`;
+
+  const mine=g.drawer===g.you,canDraw=mine&&g.phase==='drawing',waiting=g.phase==='lobby'||g.phase==='over';
+  const drawer=g.players.find(p=>p.id===g.drawer);
+  const point=e=>{const b=canvas.current.getBoundingClientRect();return [(e.clientX-b.left-3)*800/(b.width-6),(e.clientY-b.top-3)*500/(b.height-6)];};
+  const move=e=>{
+    if(!canDraw||!from.current) return;
+    const to=point(e),l=[...from.current,...to,pen].map(Math.round);
+    from.current=to;strokes.current.push(l);paint(l);socket.emit('line',l);
+  };
+  const guess=()=>{socket.emit('guess',text);setText('');};
+
+  return html`<div><h1>fribbl</h1>
+    <div class="row"><span class="box">Room ${g.code}</span>
+      <button onClick=${()=>navigator.clipboard.writeText(location.origin+'?room='+g.code)}>Copy invite link</button>
+      ${!waiting&&html`<span class="box">Turn round ${g.round} of 3, ${g.time}s</span>`}</div>
+    <div class="word">${g.phase==='lobby'?'Waiting for players ('+g.players.length+'/10)':g.phase==='over'?'Full time!':g.phase==='choosing'?(mine?'Pick a word':(drawer?drawer.name:'Someone')+' is picking'):g.word}</div>
+    <div class="row">${g.choices.map(w=>html`<button key=${w} onClick=${()=>socket.emit('choose',w)}>${w}</button>`)}
+      ${waiting&&g.host===g.you&&html`<button onClick=${()=>socket.emit('start')}>${g.phase==='over'?'Play again':'Start game'}</button>`}</div>
+    <div class="row">
+      <div class="side box">${[...g.players].sort((a,b)=>b.score-a.score).map((p,i)=>html`<div class="row" key=${p.id}>
+        <${Kit} kit=${p.kit} number=${p.number}/><span>${i+1}. ${p.name}${p.id===g.you?' (you)':''}<br/>${p.score} pts ${p.id===g.drawer?'✏️':p.done?'✅':''}</span></div>`)}</div>
+      <div class="stage"><canvas ref=${canvas} width="800" height="500"
+        onPointerDown=${e=>{e.target.setPointerCapture(e.pointerId);from.current=point(e);move(e);}}
+        onPointerMove=${move} onPointerUp=${()=>from.current=null} onPointerCancel=${()=>from.current=null}/>
+        ${canDraw&&html`<div class="row">${[[4,'Thin'],[12,'Thick'],[36,'Eraser']].map(([w,n])=>html`<button key=${w} class=${pen===w?'on':''} onClick=${()=>setPen(w)}>${n}</button>`)}
+        <button onClick=${()=>socket.emit('wipe')}>Clear all</button></div>`}</div>
+      <div class="side"><div class="box chat" ref=${log}>${chat.map((m,i)=>html`<div key=${i} class=${m.type}>${m.text}</div>`)}</div>
+        <div class="row"><input placeholder="Type your guess" maxLength="60" value=${text} onChange=${e=>setText(e.target.value)} onKeyDown=${e=>e.key==='Enter'&&guess()}/>
+        <button onClick=${guess}>Send</button></div></div>
+    </div></div>`;
+}
+ReactDOM.createRoot(document.getElementById('app')).render(html`<${App}/>`);
+</script></body></html>
